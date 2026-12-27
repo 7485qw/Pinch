@@ -19,6 +19,11 @@
 
 ![Pinch 校准界面](docs/calibration.png)
 
+## 更新检测与 SteamVR 自启动
+
+- Pinch 启动时会检查 GitHub Releases，也可以在「设置」里手动检查。Windows 便携版发现新版时会弹窗询问，点击「下载并更新」后会校验安装包、原地安装并自动重启，保留个人校准和设置。选择「稍后」后可通过窗口顶部按钮重新打开提示。源码版可从同一入口打开发布页。
+- 安装 SteamVR 后，打开 Windows 便携版 Pinch 即会在后台注册，首次注册成功后会询问一次是否启用自启动。自启动默认关闭，之后可在 Pinch 的「设置 → 随 SteamVR 启动」或 SteamVR 的「设置 → 启动/关机 → 选择启动叠加应用」修改，两处共用同一设置。移动便携目录后，从新位置打开一次 Pinch 即会更新注册路径，原有自启动偏好会保留。
+
 ## 从源码运行
 
 两款头显共用 PICO 官方面捕模块，无需切换型号。仓库提供 Python 界面、映射算法、C# 采集宿主源码和构建脚本。GitHub 的源码压缩包需要先构建才能运行。
@@ -90,6 +95,9 @@ py -3.12 test_pinch_osc.py
 py -3.12 test_single_frame.py
 py -3.12 test_language.py
 py -3.12 test_osc_settings.py
+py -3.12 test_release_check.py
+py -3.12 test_steamvr_startup.py
+py -3.12 test_portable_update.py
 .\test_build_config.ps1
 ```
 
@@ -99,6 +107,8 @@ py -3.12 test_osc_settings.py
 py -3.12 -m pip install PyInstaller==6.22.3
 py -3.12 -m PyInstaller Pinch.spec
 ```
+
+发布新版时，将 `release_check.py` 中的 `APP_VERSION` 与发布 tag 中的版本同步。用 `vX.Y.Z` 格式创建 GitHub Release，并附上 `Pinch-Windows-x64.zip`。
 
 ## 许可证
 
