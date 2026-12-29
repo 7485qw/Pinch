@@ -145,7 +145,9 @@ class SteamLink:
                 )
         self.last_face = now
         raw = (*weights.values(), *gaze['L'], *gaze['R'])
-        meta = {'complete': CORE_WEIGHTS <= fresh.keys(), 'tongue': 'TongueOut' in fresh}
+        # The preview can bridge a lost bundle, but calibration needs this burst's samples.
+        received = pending.intersection(fresh)
+        meta = {'complete': CORE_WEIGHTS <= received, 'tongue': 'TongueOut' in received}
         return pico_row(weights, gaze), meta, raw
 
     def listen(self, stop, publish):

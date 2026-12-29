@@ -193,14 +193,14 @@ def pico_module(module_version):
 
 
 class Session:
-    def __init__(self,module_version='1.0.0',steamlink_port=None,send=True):
+    def __init__(self,module_version='1.0.0',steamlink_port=None,send=True,*,osc=None):
         if module_version not in MODULE_VERSIONS:
             raise ValueError('不支持的 PICO VRCFT 模块版本。')
         LOCAL.mkdir(exist_ok=True)
         self.steamlink=steamlink.SteamLink(steamlink_port) if steamlink_port is not None else None
         module_path=None if self.steamlink else pico_module(module_version)
         self.module_version=module_version
-        self.osc=osc_settings.load(LOCAL,True)
+        self.osc=osc_settings.load(LOCAL,True) if osc is None else osc
         self.tmp=tempfile.TemporaryDirectory(prefix='PicoSolo-',ignore_cleanup_errors=True)
         self.dir=Path(self.tmp.name)
         for f in (ROOT/'host').iterdir():

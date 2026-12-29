@@ -5,11 +5,12 @@ from pathlib import Path
 from shutil import rmtree
 from threading import Event
 from localization import translate
-from PySide6.QtCore import QThreadPool, QTimer, Qt, Signal
+from PySide6.QtCore import QSignalBlocker, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QProgressDialog, QSpinBox, QWidget
+from PySide6.QtWidgets import QComboBox, QInputDialog, QProgressDialog, QSpinBox, QWidget
 from pinch import Window, Toggle, QApplication, QMessageBox, STYLE, btn, lab, card, line, layout, slider, read, write, POSES
 from pico_solo import Session, LOCAL, MODULE_VERSIONS, selected_module_version
+import osc_settings
 import steamlink
 import output_vrcft as mapping
 import speech
@@ -36,10 +37,10 @@ def input_preferences(directory):
 
 class Direct(Session):
     @classmethod
-    def connect(cls, source, port, send=True):
+    def connect(cls, source, port, send=True, *, osc=None):
         if source == 'steamlink':
-            return cls(steamlink_port=port, send=send)
-        return cls(source, send=send)
+            return cls(steamlink_port=port, send=send, osc=osc)
+        return cls(source, send=send, osc=osc)
 
     @property
     def latest(self):
@@ -393,18 +394,28 @@ class PinchPico(Window):
         source=self.input_source.currentData()
         port=self.link_port.value()
         if (source,port)==(previous,previous_port):return
-        if source=='steamlink' and steamlink.port_conflict(self.osc_current,port):
-            self.show_input()
-            QMessageBox.warning(self,'Pinch',self.text_for('Steam Link 端口与 VRChat 端口冲突'))
-            return
+        # Settings saved since startup apply to the next session. Validate and
+        # start it with the same snapshot, keeping the active session until then.
+        osc = osc_settings.load(self.settings_dir, True)
+        if source == 'steamlink':
+            # Opening a modal dialog can fire editingFinished again on focus loss.
+            with QSignalBlocker(self.link_port):
+                while steamlink.port_conflict(osc, port):
+                    port, accepted = QInputDialog.getInt(
+                        self, self.text_for('Steam Link 面捕端口'),
+                        self.text_for('端口 {} 已用于 VRChat。请输入其他端口，并同步修改 Steam Link 的 OSC 输出端口。').format(port),
+                        port, 1, 65535)
+                    if not accepted or (previous == source and port == previous_port):
+                        self.show_input()
+                        return
         self.snapshot=None
         self.status.setText(self.text_for('正在切换面捕来源'))
         old.close()
         try:
-            self.relay=Direct.connect(source,port,old.send)
+            self.relay=Direct.connect(source,port,old.send,osc=osc)
         except (OSError,ValueError) as exc:
             try:
-                self.relay=Direct.connect(previous,previous_port,old.send)
+                self.relay=Direct.connect(previous,previous_port,old.send,osc=old.osc)
             except (OSError,ValueError) as restore_exc:
                 QMessageBox.critical(self,self.text_for('模块切换失败'),str(restore_exc))
                 self.close()
@@ -412,6 +423,7 @@ class PinchPico(Window):
             self.show_input()
             QMessageBox.warning(self,self.text_for('模块切换失败'),self.text_for('已恢复原模块。')+'\n'+str(exc))
         else:
+            self.osc_current=self.relay.osc
             self.profile=self.settings_dir/'steamlink.json' if self.relay.steamlink else self.pico_profile
             self.data=self.load_data()
             try:
@@ -485,9 +497,12 @@ class PinchPico(Window):
         if not self.live():
             self.direction_hint.setText(self.text_for(self.waiting_state()))
             return
-        row=self.relay.frames[-1][1]
-        if not {'TongueOut','MouthLeft','MouthRight'}<=row.keys():
+        _,row,meta=self.relay.frames[-1]
+        if not meta.get('complete',True) or not {'TongueOut','MouthLeft','MouthRight'}<=row.keys():
             self.direction_hint.setText(self.text_for('面捕通道不完整，原校准已保留。'))
+            return
+        if not meta.get('tongue',True):
+            self.direction_hint.setText(self.text_for('Steam Link 未提供伸舌数据，原校准已保留。'))
             return
         dx=mapping.tongue_offset(row,self.rows)
         direction='左' if dx<=-.018 else '右' if dx>=.018 else '居中'
@@ -519,9 +534,12 @@ class PinchPico(Window):
         if not required<=weights.keys() or not snapshot[2].get('complete',True):
             self.msg.setText(self.text_for('面捕通道不完整，原校准已保留。'))
             return
-        if (pose in mapping.TONGUE_SIDES or pose=='伸舌') and not snapshot[2].get('tongue',True):
-            self.msg.setText(self.text_for('Steam Link 未提供伸舌数据，原校准已保留。'))
-            return
+        if not snapshot[2].get('tongue',True):
+            if pose in mapping.TONGUE_SIDES or pose=='伸舌':
+                self.msg.setText(self.text_for('Steam Link 未提供伸舌数据，原校准已保留。'))
+                return
+            # Older 63-channel senders can still calibrate non-tongue poses.
+            weights['TongueOut']=0.
         if pose in mapping.TONGUE_SIDES:
             hint=mapping.tongue_hint(pose,weights,self.rows)
             if hint:

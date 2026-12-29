@@ -42,6 +42,8 @@ EN = {
     'Steam Link 数据中断，等待恢复':'Waiting for Steam Link to resume',
     'Steam Link 端口不可用，请关闭占用端口的程序':'Steam Link port unavailable. Close the other receiver.',
     'Steam Link 端口与 VRChat 端口冲突':'Steam Link and VRChat ports conflict.',
+    '端口 {} 已用于 VRChat。请输入其他端口，并同步修改 Steam Link 的 OSC 输出端口。':
+        'VRChat uses port {}. Choose a different port here and set Steam Link OSC output to match.',
     'Steam Link 未提供伸舌数据，原校准已保留。':'No tongue data from Steam Link. Previous calibration kept.',
     'Steam Link · 面捕与视线':'Steam Link · Face and gaze',
     'Steam Link · 面捕':'Steam Link · Face',

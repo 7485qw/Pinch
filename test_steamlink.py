@@ -8,9 +8,11 @@ import struct
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from headset import names
+import osc_settings
 from output_vrcft import samples
 from pinch_osc import _blob_start, _bundle, _message, FT, BLOB_KEYS
 from steamlink import SteamLink, parse_osc, port_conflict
@@ -33,6 +35,24 @@ def tracking_packets(**fields):
 
 
 class SteamLinkTest(unittest.TestCase):
+    def test_preview_cache_does_not_complete_a_partial_frame(self):
+        link = SteamLink(9015)
+        for packet in tracking_packets(TongueOut=.84):
+            link.ingest(packet, 1.)
+        _, meta, _ = link.take_frame(1.)
+        self.assertTrue(meta['complete'] and meta['tongue'])
+
+        link.ingest(_bundle([_message(wire_name(k), 0.) for k in names[:63]]), 1.09)
+        row, meta, _ = link.take_frame(1.09)
+        self.assertAlmostEqual(row['TongueOut'], .84)
+        self.assertTrue(meta['complete'])
+        self.assertFalse(meta['tongue'])
+
+        link.ingest(_message(wire_name('JawDrop'), .4), 1.10)
+        _, meta, _ = link.take_frame(1.10)
+        self.assertFalse(meta['complete'])
+        self.assertFalse(meta['tongue'])
+
     @unittest.skipUnless(os.name == 'nt', 'Pinch UI uses the Windows tracking host')
     def test_input_preferences(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp):
@@ -170,6 +190,121 @@ class SteamLinkTest(unittest.TestCase):
                 finally:
                     session.close()
                 self.assertFalse(any(t.is_alive() for t in session.threads))
+
+
+@unittest.skipUnless(os.name == 'nt', 'The Pinch window uses Windows APIs')
+class SteamLinkWindowTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, LOCALAPPDATA=str(self.folder), QT_QPA_PLATFORM='offscreen'))
+        from pinch_pico import QApplication, PinchPico
+        self.app = QApplication.instance() or QApplication([])
+        self.enterContext(patch.object(PinchPico, 'settings_dir', self.folder))
+        self.enterContext(patch.object(PinchPico, 'profile', self.folder/'space-pro.json'))
+        self.connect = self.enterContext(patch('pinch_pico.Direct.connect', side_effect=self.session))
+        self.prompt = self.enterContext(patch('PySide6.QtWidgets.QInputDialog.getInt'))
+        self.enterContext(patch('pinch_pico.QMessageBox.warning'))
+        self.preferences = self.folder/'tracking-input.json'
+
+    def session(self, source, port, send, osc=None):
+        return SimpleNamespace(
+            steamlink=SteamLink(port) if source == 'steamlink' else None,
+            module_version=source, close=Mock(), send=send, groups=(), configure_groups=Mock(),
+            osc=osc if osc is not None else osc_settings.load(self.folder, True),
+            frames=[], row={}, samples=0, count=0, endpoint=(None, None, {}, False, ''),
+        )
+
+    def window(self, source='1.0.1'):
+        from pinch_pico import PinchPico
+        self.preferences.write_text(json.dumps(dict(source=source, port=9015)), 'utf8')
+        win = PinchPico(self.session(source, 9015, False))
+        win.timer.stop()
+        self.addCleanup(win.close)
+        return win
+
+    def test_missing_weights_preserve_saved_calibration(self):
+        win = self.window('steamlink')
+        win.page(win.calibration_page)
+        win.list.setCurrentRow(win.poses.index('伸舌'))
+        link = win.relay.steamlink
+
+        def capture(now):
+            row, meta, _ = link.take_frame(now)
+            win.relay.frames.append((time.monotonic(), row, meta))
+            win.record.click()
+
+        for packet in tracking_packets(TongueOut=.84):
+            link.ingest(packet, 1.)
+        capture(1.)
+        saved = win.profile.read_bytes()
+        link.ingest(_bundle([_message(wire_name(k), 0.) for k in names[:63]]), 1.09)
+        capture(1.09)
+        self.assertIn('未提供伸舌数据', win.msg.text())
+        self.assertEqual(win.profile.read_bytes(), saved)
+        win.list.setCurrentRow(win.poses.index('舌头向左'))
+        win.update_direction_hint()
+        self.assertIn('未提供伸舌数据', win.direction_hint.text())
+        win.list.setCurrentRow(win.poses.index('张嘴到底'))
+        link.ingest(_message(wire_name('JawDrop'), .75), 1.10)
+        capture(1.10)
+        self.assertIn('面捕通道不完整', win.msg.text())
+        self.assertEqual(win.profile.read_bytes(), saved)
+        # A 63-channel source can save the jaw without copying the cached tongue.
+        link.ingest(_bundle([_message(wire_name(k), .8 if k == 'JawDrop' else 0.)
+                             for k in names[:63]]), 1.12)
+        capture(1.12)
+        jaw = json.loads(win.profile.read_bytes())[1]['张嘴到底']
+        self.assertAlmostEqual(jaw['JawOpen'], .8)
+        self.assertEqual(jaw['TongueOut'], 0.)
+        self.assertAlmostEqual(win.relay.frames[-1][1]['TongueOut'], .84)
+
+    def test_correct_conflicting_port_before_leaving_pico(self):
+        osc = dict(osc_settings.defaults(True), output_port=9015, input_port=9017)
+        (self.folder/'osc.json').write_text(json.dumps(osc), 'utf8')
+        win = self.window()
+        old = win.relay
+        win.input_source.setCurrentIndex(win.input_source.findData('steamlink'))
+
+        def reply(*args):
+            old.close.assert_not_called()
+            self.connect.assert_not_called()
+            return next(answers)
+
+        answers = iter([(9017, True), (9016, True)])
+        self.prompt.side_effect = reply
+        win.switch_input()
+        self.assertEqual(self.prompt.call_count, 2)
+        old.close.assert_called_once()
+        self.assertEqual(win.relay.steamlink.port, 9016)
+        self.assertFalse(win.relay.send)
+        self.assertEqual(json.loads(self.preferences.read_text()), dict(source='steamlink', port=9016))
+
+    def test_switch_immediately_after_saving_osc(self):
+        from PySide6.QtWidgets import QPushButton
+        win = self.window()
+        old = win.relay
+        saved = self.preferences.read_bytes()
+        win.page(4)
+        win.osc_fields['output'][1].setValue(9015)
+        next(b for b in win.findChildren(QPushButton) if b.text() == '保存').click()
+        self.assertEqual(osc_settings.load(self.folder, True)['output_port'], 9015)
+        win.page(0)
+        self.prompt.return_value = (9015, False)
+        win.input_source.setCurrentIndex(win.input_source.findData('steamlink'))
+        win.switch_input()
+        self.prompt.assert_called_once()
+        self.connect.assert_not_called()
+        old.close.assert_not_called()
+        self.assertIs(win.relay, old)
+        self.assertEqual(win.input_source.currentData(), '1.0.1')
+        self.assertEqual(self.preferences.read_bytes(), saved)
+
+        self.prompt.return_value = (9016, True)
+        win.input_source.setCurrentIndex(win.input_source.findData('steamlink'))
+        win.switch_input()
+        self.assertEqual(win.relay.osc['output_port'], 9015)
+        self.assertEqual(win.relay.steamlink.port, 9016)
+        self.assertEqual(json.loads(self.preferences.read_text()), dict(source='steamlink', port=9016))
 
 
 if __name__ == '__main__':

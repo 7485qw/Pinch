@@ -24,7 +24,8 @@ def read(path,default):
     except (OSError,ValueError):return default
 STYLE="""
 QWidget{font:14px "Microsoft YaHei UI";color:#efefef;}
-QMessageBox,#main{background:#141414}
+QMessageBox,QInputDialog,#main{background:#141414}
+QInputDialog QSpinBox{background:#303030;border:1px solid #555;border-radius:6px;padding:6px}
 QLabel{background:transparent}
 QLabel#title{font-size:23px;font-weight:700}
 QLabel#h{font-size:16px;font-weight:600}
